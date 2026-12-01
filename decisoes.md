@@ -1,6 +1,6 @@
 # Decisões de desenho — SubControl (TCP) e EventCast (UDP)
 
-> Estado: fases 1 e 2 implementadas e testadas, com os cabeçalhos do relatório mais o `hop_seq` (`tests/test_phase2.py`, ver `TESTES.md`).
+> Estado: fases 1 a 4 implementadas e testadas (`tests/test_phase2.py` e `tests/test_fases34.py`), com os cabeçalhos do relatório mais o `hop_seq`. A fase 4 não mudou nenhum formato de mensagem: só acrescentou o valor `role = 3` ao HELLO. A explicação de cada função está em `FUNCOES.md` (`tests/test_phase2.py`, ver `TESTES.md`).
 > A secção 15 lista o que **ainda não existe** e é só intenção.
 
 ## 0. Limites assumidos
@@ -162,6 +162,61 @@ Implementado em `reliability.py` (`SendWindow`) e usado nas duas ligações: pub
 
 ## 14. Concorrência
 
-* **Broker:** uma thread aceita ligações TCP; uma thread por cliente trata o SubControl; a thread principal recebe os datagramas UDP; uma thread de temporizadores retransmite e expulsa. Todo o estado é protegido por um único `Lock`. Os envios UDP são feitos com o lock, para que nenhuma thread envie, depois de um cancelamento ou de uma expulsão, um datagrama que tenha preparado antes (um `sendto` UDP não bloqueia na prática).
+* **Broker:** uma thread aceita ligações TCP; uma thread por ligação trata o SubControl; a thread principal recebe os datagramas UDP; uma thread de temporizadores retransmite e expulsa. Na fase 4 há ainda, por cada vizinho, uma thread que lhe envia os anúncios pela ordem em que foram decididos (`_peer_writer`) e, para os vizinhos a quem nos cabe ligar, uma thread que mantém a ligação (`_peer_connector`). Todo o estado é protegido por um único `Lock`. Os envios UDP são feitos com o lock, para que nenhuma thread envie, depois de um cancelamento ou de uma expulsão, um datagrama que tenha preparado antes (um `sendto` UDP não bloqueia na prática). Os envios TCP aos vizinhos são feitos **fora** do lock, pela thread de escrita, para que um vizinho lento não bloqueie o broker.
 * **Publicador:** uma thread por fluxo `publish`, cada uma com o seu ritmo, e uma thread de I/O que recebe os ACKs e retransmite. A janela é protegida por uma `Condition`, que também acorda os fluxos à espera de lugar. O registo tem o seu `Lock`.
 * **Subscritor:** um único ciclo com `select` sobre o UDP e o TCP (timeout de 50 ms) que executa as ações `at` quando chegam ao seu instante. Não há threads; uma ação bloqueia a receção durante o seu `ACK` (no máximo 5 s).
+
+## 15. Fase 3 — vários subscritores e G2
+
+O que a fase 3 pede já estava construído na fase 2. A fase 3 não precisou de código novo: precisou dos testes que o mostram (`tests/test_fases34.py`, com 3 publicadores e 6 subscritores).
+
+| Requisito (Tabela 6) | Onde está | Como se mostra |
+|---|---|---|
+| G2: o registo nunca tem a mesma publicação duas vezes | `subscriber._on_deliver`: com `qos = 2` consulta a tabela `seen` de `(tópico, message_id)` | com 20% de perda, 0 duplicados em G2 e 540 em G1 |
+| Cada entrega com a garantia que lhe cabe | `broker._route`: `min(qos do fluxo, maior qos dos filtros)`, no byte 1 do DELIVER | na captura, o qos de cada DELIVER é o esperado para cada subscritor |
+| Fan-out sem que um subscritor parado atrase os outros | uma `SendWindow`, uma fila e um `hop_seq` por subscritor; o broker confirma ao publicador sem esperar pelos subscritores | com o `sub5` parado (e expulso), o maior intervalo entre entregas do `sub1` foi 48 ms |
+| Seletividade | `_route` só põe na fila de quem tem um filtro que corresponde | nenhum datagrama para um subscritor que não pediu o tópico (o `sub6` não recebe nenhum) |
+| Uma cópia com filtros sobrepostos | `_route` junta os filtros de cada subscritor e faz **uma** entrega | um só DELIVER por publicação para o `sub2` e o `sub3`, que têm filtros sobrepostos com qos diferentes |
+
+* **A tabela de duplicados está no recetor, e não usa o `hop_seq`.** Uma retransmissão do publicador chega ao broker como um PUBLISH novo e é entregue com um `hop_seq` novo; só o `message_id` a identifica. Por isso a chave da tabela é `(tópico, message_id)`: dois publicadores nunca partilham um tópico, e o par identifica a publicação (§5.2).
+* **O broker não deduplica** (secção 10). A garantia G2 é dada no subscritor. Deduplicar também no broker poupava, com perda, os datagramas das retransmissões do publicador, mas exigiria uma tabela por fluxo no broker, e na fase 4 uma por broker. Não altera a garantia, por isso ficou de fora.
+* **Cancelamento:** o broker descarta da fila e dos pendentes o que já não corresponde a nenhum filtro (`_purge_uncovered`), para que não saia nenhum datagrama para um subscritor que cancelou (§8.2). Consequência: uma publicação feita antes do cancelamento e ainda por confirmar nesse instante pode não ser entregue.
+
+## 16. Fase 4 — três brokers
+
+### O que os brokers trocam
+
+**Nenhuma mensagem nova e nenhum campo novo.** Os brokers usam as mensagens que já existiam, com o mesmo formato:
+
+| Para quê | Mensagem | Diferença em relação aos clientes |
+|---|---|---|
+| Abrir a sessão | `HELLO` (`role = 3`, `udp_port` = a `data_port` de quem liga, `id` = o seu `--id`) → `HELLO_ACK` (a `data_port` de quem aceita) | o valor `role = 3`; cada lado fica a saber a porta de dados do outro, como pede a §3.5 |
+| Dizer o que interessa | `SUBSCRIBE` (filtro, qos) e `UNSUBSCRIBE` (filtro), respondidos com `ACK` | enviados nos **dois** sentidos da mesma sessão |
+| Reencaminhar uma publicação | `PUBLISH`, com o `hop_seq` daquela ligação e o **qos do fluxo** | o `pub_id`, o `fluxo`, o `seq`, o tópico e o payload são copiados sem alteração |
+| Confirmar | `ACK` (5 bytes) com o `hop_seq` | igual |
+
+### Decisões e justificação
+
+1. **Propagação de subscrições, não flooding.** Cada broker diz aos vizinhos que filtros lhe interessam e só reencaminha uma publicação para o vizinho que anunciou um filtro que lhe corresponde. Uma publicação que ninguém subscreveu não sai do broker onde foi publicada (testado: `south/s1/pm10` nunca sai do `broker1`).
+2. **O que se anuncia a cada vizinho (`_sync_routes`).** Ao vizinho V anuncia-se: os filtros dos subscritores locais mais os filtros anunciados pelos outros vizinhos, nunca o que veio do próprio V (split horizon também no plano de controlo). Envia-se só a diferença em relação ao que já foi anunciado. Com a linha `broker1 — broker2 — broker3`, uma subscrição `north/*` em `broker3` chega a `broker2` e daí a `broker1`; nenhuma volta para trás.
+3. **Quando se anuncia.** Sempre que o interesse muda: subscrição ou cancelamento de um cliente, anúncio de um vizinho, sessão nova (anuncia-se tudo) e sessão perdida (retira-se o interesse dela). É isto que faz **uma subscrição feita mais tarde num broker distante passar a receber** (testado: `sub2` subscreve aos 6 s em `broker3` e recebe tudo o que é publicado no `broker1` a partir daí).
+4. **Cancelamento.** Um filtro só é retirado a um vizinho quando já não há ninguém por trás dele: nenhum subscritor local e nenhum outro vizinho que o tenha anunciado. Quem recebe o UNSUBSCRIBE descarta também o que tinha em fila para esse vizinho e já não corresponde. Testado: depois de o `sub5` cancelar `east/e1/rain`, o `broker1` deixa de enviar essa métrica ao `broker2`; a `temperature` continua a seguir, porque o `sub1`, em `broker3`, ainda a quer.
+5. **Filtros anunciados tal como chegaram, sem agregação.** Anunciar `north/*` em vez de dois `north/stationN/*` (*route summarization*) reduz a tabela e o tráfego de controlo, mas faz passar publicações que ninguém pediu. Com poucos filtros não compensa.
+6. **Tabela de encaminhamento.** Para cada vizinho, o dicionário `filters` (filtro → qos) com o que ele anunciou. Cada publicação que chega é comparada com os filtros de cada vizinho (`covered`), como uma tabela de rotas sobre prefixos.
+7. **Split horizon no plano de dados.** Uma publicação nunca volta para a sessão de onde veio (`_route` ignora a origem).
+8. **Garantia entre brokers.** A mesma fiabilidade da fase 2 em cada ligação: janela deslizante, ACK por `hop_seq`, retransmissão do que se perdeu. Entre brokers viaja o qos do fluxo; só o broker do subscritor calcula o qos da entrega. Os duplicados criados pelas retransmissões em cada salto são G1 (registados as vezes que chegam) ou G2 (eliminados no subscritor).
+9. **Quem inicia a sessão.** Como cada broker recebe uma chave `peer` por vizinho, os dois lados de cada ligação conhecem-se. Liga o de endereço de controlo menor (`(ip, porta)`, comparado numericamente); o outro espera. Com os endereços da Tabela 2: `broker1` liga a `broker2` e `broker2` liga a `broker3`. Há uma só sessão por par, sem desempates.
+10. **Só com os vizinhos configurados.** Quem liga sai do IP do seu `bind`. Quem aceita só responde ao HELLO de um broker se o IP de origem estiver nas suas chaves `peer`; se não estiver, fecha a ligação sem HELLO_ACK (testado: um HELLO de broker vindo do IP do `broker3` é recusado pelo `broker1`).
+11. **Vizinho que deixa de confirmar.** É tratado como um subscritor: ao fim de `evict_after` sem ACK, havendo algo por lhe enviar, a sessão é fechada e a fila descartada. O lado que inicia volta a tentar ligar de 0,5 em 0,5 s até ao fim da `duration`; quando a sessão volta, os anúncios são refeitos e a entrega recomeça (testado com o `broker2` parado 4 s com `evict_after = 2`). O que foi publicado durante a paragem e estava na fila desse vizinho perde-se, como a fila de um subscritor expulso.
+12. **Dois identificadores.** O `hop_seq` é de cada ligação: a mesma publicação sai do publicador com um `hop_seq`, do `broker1` para o `broker2` com outro, do `broker2` para o `broker3` com outro, e do `broker3` para o subscritor com outro. O `pub_id`, o `fluxo` e o `seq` chegam iguais ao subscritor (§3.5).
+
+### Atraso de propagação
+
+Uma subscrição feita no `broker3` demora alguns milissegundos a chegar ao `broker1`, um salto TCP por broker. Uma publicação feita nesse intervalo não segue para lá. "Passa a receber a partir daí" quer dizer "a partir de a subscrição se ter propagado". No teste, com 10% de perda, todas as publicações feitas 0,6 s depois da subscrição chegaram.
+
+### Custo de cada ligação, e quando a propagação deixa de compensar
+
+* **Plano de dados:** com propagação, uma publicação atravessa só as ligações que levam a um interessado. Com flooding, atravessaria sempre as duas ligações entre brokers.
+* **Plano de controlo:** com propagação, cada subscrição e cada cancelamento atravessam a linha, um SUBSCRIBE/UNSUBSCRIBE mais um ACK por ligação. Com flooding, não haveria tráfego de controlo entre brokers.
+* **Deixa de compensar** quando as subscrições mudam mais vezes do que se publica nos tópicos em causa, ou quando quase todos os brokers têm interesse em quase tudo. Nesse caso a propagação envia os mesmos dados que o flooding e ainda paga o controlo.
+* As capturas em cada ligação (L2 e L3 entre brokers) mostram estes custos (ver `TESTES.md`).
