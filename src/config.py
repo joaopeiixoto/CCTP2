@@ -27,16 +27,16 @@ def parse_config(path):
     return entries
 
 
-def one(cfg, key):
-    """Chave que aparece exatamente uma vez. Devolve o termo."""
+def uma(cfg, key):
+    #Chave que aparece exatamente uma vez. Devolve o termo
     vals = cfg.get(key, [])
     if len(vals) != 1:
         raise ConfigError(f"a chave '{key}' tem de aparecer exatamente uma vez")
     return vals[0][0]
 
 
-def many(cfg, key):
-    """Chave que pode aparecer zero ou mais vezes. Devolve [(termo, opções)]."""
+def muitas(cfg, key):
+    #Chave que pode aparecer zero ou mais vezes. Devolve [(termo, opções)]
     return cfg.get(key, [])
 
 
@@ -47,7 +47,7 @@ def opt(opts, name):
 
 
 def number(text, what, minimum=0.0):
-    """Número de segundos (ou ritmo) não negativo."""
+    #Número de segundosnão negativo
     try:
         v = float(text)
     except ValueError:
@@ -75,7 +75,7 @@ def port(text, what):
 
 
 def parse_addr(s):
-    """'a.b.c.d:porta' -> (host, porta). Endereços IPv4, sem resolução de nomes."""
+    #a.b.c.d:porta' -> (host, porta). Endereços IPv4, sem resolução de nomes
     if ":" not in s:
         raise ConfigError(f"endereço sem porta: {s}")
     host, p = s.rsplit(":", 1)

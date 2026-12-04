@@ -1,24 +1,3 @@
-"""Codificação dos dois protocolos, byte a byte (sem bibliotecas de serialização).
-Todos os inteiros são big-endian. Os textos são UTF-8 em campos de tamanho fixo,
-preenchidos com 0x00 à direita.
-
-SubControl (TCP), cada mensagem é um quadro:
-    comprimento(1B) | tipo(1B) | campos...
-
-EventCast (UDP), cabeçalho fixo de 78 bytes:
-    PUBLISH/DELIVER: kind(1B) | qos(1B) | hop_seq(4B) | pub_id(16B) | fluxo(2B) | seq(4B)
-                     | topico(48B) | tam_payload(2B) | payload
-    ACK (5 bytes):   kind(1B) | hop_seq(4B)
-
-Dois identificadores com dois âmbitos (secção 3.5 do enunciado):
-    hop_seq            — número da transmissão nesta ligação; é o que a janela usa e o ACK
-                         confirma. Cada emissor tem o seu (publicador; broker por subscritor).
-    pub_id/fluxo/seq   — identificam a publicação de ponta a ponta (message_id);
-                         o broker copia-os sem os alterar.
-
-Tópicos e filtros viajam sem barras: três campos de 16 bytes, regiao | estacao | metrica.
-Num filtro, um campo vazio (só 0x00) é o '*'.
-"""
 import socket
 import time
 from typing import NamedTuple
@@ -27,19 +6,19 @@ from topics import LEVEL_MAX, valid_filter, valid_topic
 
 
 class ProtocolError(Exception):
-    """Mensagem mal formada ou cabeçalho truncado."""
+    #"Mensagem mal formada ou cabeçalho truncado
+    SEQ_MOD = 2 ** 32             #hop_seq e seq
 
 
-SEQ_MOD = 2 ** 32             # hop_seq e seq são uint32
-ID_LEN = 16                   # --id / pub_id
-TOPIC_LEN = 3 * LEVEL_MAX     # 48: regiao(16) estacao(16) metrica(16)
+ID_LEN = 16                   #--id / pub_id
+TOPIC_LEN = 3 * LEVEL_MAX     #48: regiao(16) estacao(16) metrica(16)
 FILTER_LEN = TOPIC_LEN
 
 
-# ---------- texto em campos fixos ----------
+#texto em campos fixos 
 
 def encode_fixed(text: str, length: int) -> bytes:
-    """UTF-8 com tamanho fixo, preenchido com 0x00 à direita."""
+    #preenchido com 0x00 à direita
     raw = text.encode("utf-8")
     if len(raw) > length:
         raise ValueError(f"campo excede {length} bytes: {text}")
@@ -47,8 +26,7 @@ def encode_fixed(text: str, length: int) -> bytes:
 
 
 def decode_fixed(raw: bytes) -> str:
-    """Retira o preenchimento 0x00 à direita e descodifica UTF-8. Um 0x00 no meio do
-    texto não é preenchimento e torna o campo inválido."""
+    #Retira o preenchimento 0x00 à direita e descodifica UTF-8. Um 00 no meio do texto não é preenchimento e torna o campo inválido
     text = raw.rstrip(b"\x00")
     if b"\x00" in text:
         raise ProtocolError("0x00 no meio de um campo de texto")
@@ -63,7 +41,7 @@ def _levels(raw: bytes):
 
 
 def encode_topic(topic: str) -> bytes:
-    """'north/station7/temperature' -> 48 bytes. As barras não viajam: separam os campos."""
+    #north/station7/temperature dá 48 bytes- as barras não viajam, só separam os campos
     parts = topic.split("/")
     if len(parts) != 3:
         raise ValueError(f"tópico inválido (requer 3 níveis): {topic}")
@@ -71,7 +49,7 @@ def encode_topic(topic: str) -> bytes:
 
 
 def decode_topic(raw: bytes) -> str:
-    """48 bytes -> 'regiao/estacao/metrica'. Os três níveis são obrigatórios."""
+    #regiao/estacao/metrica
     if len(raw) != TOPIC_LEN:
         raise ProtocolError("tópico com tamanho inválido")
     topic = "/".join(_levels(raw))
@@ -81,8 +59,8 @@ def decode_topic(raw: bytes) -> str:
 
 
 def encode_filter(filt: str) -> bytes:
-    """Filtro -> 48 bytes. Cada '*' (só pode estar no fim) vira campos vazios:
-    'north/*' -> north | 0x00*16 | 0x00*16;  'north/station7/*' -> north | station7 | 0x00*16."""
+    #Cada '*' (só pode estar no fim) vira campos vazios:
+#'north/*' -> north  0x00*16  0x00*16;  'north/station7/*' -> north  station7  0x00*16
     parts = filt.split("/")
     if parts[-1] == "*":
         parts = parts[:-1]
@@ -93,8 +71,7 @@ def encode_filter(filt: str) -> bytes:
 
 
 def decode_filter(raw: bytes) -> str:
-    """48 bytes -> filtro canónico. Depois de um campo vazio, os seguintes também têm de
-    estar vazios: 'north | 0x00 | temperature' (o '*' no meio) é rejeitado."""
+    #Depois de um campo vazio, os seguintes também têm de estar vazios: 'north | 0x00 | temperature' (o '*' no meio) é rejeitado
     if len(raw) != FILTER_LEN:
         raise ProtocolError("filtro com tamanho inválido")
     reg, est, met = _levels(raw)
@@ -112,28 +89,22 @@ def decode_filter(raw: bytes) -> str:
 
 
 class Reader:
-    """Lê campos com verificação de limites: um cabeçalho truncado vira ProtocolError."""
+    #Lê campos com verificação de limites: um cabeçalho truncado vira ProtocolError
 
     def __init__(self, data: bytes):
         self.data = data
         self.pos = 0
-
     def take(self, n: int) -> bytes:
         if self.pos + n > len(self.data):
             raise ProtocolError("cabeçalho truncado")
         out = self.data[self.pos:self.pos + n]
         self.pos += n
-        return out
-
     def u8(self) -> int:
         return self.take(1)[0]
-
     def u16(self) -> int:
         return int.from_bytes(self.take(2), "big")
-
     def u32(self) -> int:
         return int.from_bytes(self.take(4), "big")
-
     def end(self):
         """Bytes a mais depois do último campo também são erro."""
         if self.pos != len(self.data):
@@ -148,12 +119,12 @@ SC_SUBSCRIBE = 3      # tipo(1B) | qos(1B) | filtro(48B)
 SC_UNSUBSCRIBE = 4    # tipo(1B) | filtro(48B)
 SC_ACK = 5            # tipo(1B)
 
-# Cada tipo tem um tamanho fixo: o comprimento do quadro tem de bater certo com o tipo.
+#Cada tipo tem um tamanho fixo: o comprimento do quadro tem de bater certo com o tipo.
 SC_SIZE = {SC_HELLO: 20, SC_HELLO_ACK: 3, SC_SUBSCRIBE: 50, SC_UNSUBSCRIBE: 49, SC_ACK: 1}
 
 ROLE_PUBLISHER = 1
 ROLE_SUBSCRIBER = 2
-ROLE_BROKER = 3       # fase 4: um broker vizinho que se liga como cliente (mesmo HELLO)
+ROLE_BROKER = 3 #fase 4: um broker vizinho que se liga como se fosse cliente
 
 
 def recv_exact(sock, n: int) -> bytes:
@@ -182,7 +153,7 @@ def recv_frame(sock) -> bytes:
     return body
 
 
-# ---------- SubControl: construção ----------
+        #SubControl
 
 def sc_hello(role: int, udp_port: int, ident: str) -> bytes:
     return bytes([SC_HELLO, role]) + udp_port.to_bytes(2, "big") + encode_fixed(ident, ID_LEN)
@@ -204,15 +175,15 @@ def sc_ack() -> bytes:
     return bytes([SC_ACK])
 
 
-# ---------- SubControl: lado do cliente ----------
+#SubControl:cliente 
 
-CONNECT_RETRY_S = 10.0     # os três papéis arrancam em simultâneo: o broker pode ainda não escutar
+CONNECT_RETRY_S = 10.0    #os três papéis arrancam em simultâneo: o broker pode ainda não escutar
 CONNECT_STEP_S = 0.1
-SC_REPLY_TIMEOUT_S = 5.0   # um pedido SubControl sem resposta neste prazo dá a sessão por perdida
+SC_REPLY_TIMEOUT_S = 5.0   #um pedido SubControl sem resposta neste prazo dá a sessão por perdida
 
 
 def request(sock, body: bytes):
-    """Envia um pedido e espera o ACK. Timeout ou outra resposta é erro."""
+    #Envia um pedido e espera o ACK. Timeout ou outra resposta é erro
     sock.settimeout(SC_REPLY_TIMEOUT_S)
     try:
         send_frame(sock, body)
@@ -224,7 +195,7 @@ def request(sock, body: bytes):
 
 
 def connect_with_retry(host: str, port: int):
-    """Liga ao broker, repetindo enquanto a ligação for recusada ou o destino inalcançável."""
+    #Liga ao broker, repetindo enquanto a ligação for recusada ou o destino inalcançável
     deadline = time.monotonic() + CONNECT_RETRY_S
     while True:
         try:
@@ -236,8 +207,7 @@ def connect_with_retry(host: str, port: int):
 
 
 def open_session(host: str, port: int, role: int, ident: str, udp_port: int):
-    """Abre a sessão SubControl e devolve (socket TCP, endereço do plano de dados do broker).
-    Nenhum datagrama é enviado antes de este HELLO_ACK chegar."""
+    #Abre a sessão SubControl e devolve (socket TCP, endereço do plano de dados do broker), nenhum datagrama é enviado antes de este HELLO_ACK chegar
     sock = connect_with_retry(host, port)
     try:
         send_frame(sock, sc_hello(role, udp_port, ident))
@@ -253,19 +223,18 @@ def open_session(host: str, port: int, role: int, ident: str, udp_port: int):
     return sock, (host, data_port)
 
 
-# ---------- EventCast (UDP) ----------
+            #EventCast
 
 EC_PUBLISH = 1
 EC_DELIVER = 2
 EC_ACK = 3
 
-EC_HEADER_LEN = 78            # 1+1+4+16+2+4+48+2
-EC_ACK_LEN = 5                # 1+4
-MAX_PAYLOAD = 1394            # 1500 (MTU) - 20 (IP) - 8 (UDP) - 78: nenhum datagrama é fragmentado
+EC_HEADER_LEN = 78     #1+1+4+16+2+4+48+2
+EC_ACK_LEN = 5         #1+4
+MAX_PAYLOAD = 1394    #1500 (MTU) - 20 (IP) - 8 (UDP) - 78: nenhum datagrama é fragmentado
 
 
 class Data(NamedTuple):
-    """Um PUBLISH ou DELIVER descodificado."""
     kind: int
     qos: int
     hop_seq: int
@@ -285,13 +254,13 @@ class Ack(NamedTuple):
 
 
 def message_id(pub_id: str, fluxo: int, seq: int) -> str:
-    """Identificador de ponta a ponta, igual no registo do publicador e no do subscritor."""
+    #Identificador de ponta a ponta, igual no registo do publicador e no do subscritor
     return f"{pub_id}-{fluxo}-{seq}"
 
 
 def ec_encode(kind: int, qos: int, hop_seq: int, pub_id: str, fluxo: int, seq: int,
               topic: str, payload: bytes) -> bytes:
-    """PUBLISH ou DELIVER: 78 bytes de cabeçalho + payload."""
+    #PUBLISH ou DELIVER: 78 bytes de cabeçalho + payload
     if len(payload) > MAX_PAYLOAD:
         raise ValueError(f"payload com mais de {MAX_PAYLOAD} bytes")
     return (bytes([kind, qos]) +
@@ -314,7 +283,7 @@ def ec_decode(data: bytes):
     kind = r.u8()
     if kind == EC_ACK:
         hop_seq = r.u32()
-        r.end()                       # um ACK tem exatamente 5 bytes
+        r.end()                       #um ACK tem exatamente 5 bytes
         return Ack(hop_seq)
     if kind not in (EC_PUBLISH, EC_DELIVER):
         raise ProtocolError("kind desconhecido")
@@ -329,8 +298,8 @@ def ec_decode(data: bytes):
     tam_payload = r.u16()
     if tam_payload > MAX_PAYLOAD:
         raise ProtocolError("payload acima do máximo")
-    payload = r.take(tam_payload)     # menos bytes do que o declarado: truncado
-    r.end()                           # mais bytes do que o declarado: inválido
+    payload = r.take(tam_payload)     #menos bytes do que o declarado: truncado
+    r.end()                           #mais bytes do que o declarado: inválido
     if not pub_id:
         raise ProtocolError("pub_id vazio")
     return Data(kind, qos, hop_seq, pub_id, fluxo, seq, topic, payload)

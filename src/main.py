@@ -17,21 +17,21 @@ def main(argv=None):
     parser.add_argument("--config", required=True)
     args = parser.parse_args(argv)
 
-    # O id vai para o registo (campos separados por espaços) e para o HELLO (campo de 16 bytes).
+    #O id vai para o registo (campos separados por espaços) e para o HELLO (campo de 16 bytes).
     if not args.id or len(args.id.encode()) > 16 or any(c.isspace() for c in args.id):
         print("erro: --id tem de ter 1 a 16 bytes e não ter espaços", file=sys.stderr)
         return 2
 
     try:
-        cfg = parse_config(args.config)
-        node = ROLES[args.role](args.id, cfg)
-    except (OSError, ValueError) as e:      # ConfigError herda de ValueError
+        confg = parse_config(args.config)
+        node = ROLES[args.role](args.id, confg)
+    except (OSError, ValueError) as e:
         print(f"erro: {e}", file=sys.stderr)
         return 2
 
     try:
         node.run()
-    except (OSError, ProtocolError) as e:   # ConnectionError e timeouts herdam de OSError
+    except (OSError, ProtocolError) as e:
         print(f"erro: {e}", file=sys.stderr)
         return 1
     return 0

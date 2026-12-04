@@ -5,13 +5,12 @@ import threading
 import time
 
 from config import ConfigError, many, number, one, opt, parse_addr, qos_of
-from protocol import (EC_PUBLISH, ROLE_PUBLISHER, Ack, ProtocolError, SEQ_MOD,
-                      ec_decode, ec_encode, message_id, open_session)
+from protocol import (EC_PUBLISH, ROLE_PUBLISHER, Ack, ProtocolError, SEQ_MOD, ec_decode, ec_encode, message_id, open_session)
 from reliability import SendWindow
 from runlog import RunLog
 from topics import valid_topic
 
-IO_TICK = 0.02      # s — período máximo entre verificações de temporizadores
+IO_TICK = 0.02 #período máximo entre verificações de temporizadores
 
 
 class Publisher:
@@ -39,22 +38,20 @@ class Publisher:
         self.log = RunLog(one(cfg, "log"), ident)
 
         self.window = SendWindow()
-        self.cond = threading.Condition()     # protege a janela; acorda quem espera por espaço
+        self.cond = threading.Condition() 
         self.stop = threading.Event()
 
-        # Socket UDP aberto antes do HELLO: a porta vai no HELLO e é para lá que vêm os ACKs.
+        #Socket UDP aberto antes do HELLO: a porta vai no HELLO e é para lá que vêm os ACKs.
         self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.udp.bind(("", 0))
         self.udp_port = self.udp.getsockname()[1]
 
     def run(self):
-        self.tcp, self.data_addr = open_session(self.host, self.port, ROLE_PUBLISHER,
-                                                self.ident, self.udp_port)
+        self.tcp, self.data_addr = open_session(self.host, self.port, ROLE_PUBLISHER, self.ident, self.udp_port)
         io = threading.Thread(target=self._io_loop, daemon=True)
         try:
             io.start()
-            time.sleep(self.start_after)   # os subscritores estabelecem a sessão em paralelo
-
+            time.sleep(self.start_after)
             threads = [threading.Thread(target=self._flow, args=(i, *f), daemon=True)
                        for i, f in enumerate(self.flows)]
             for t in threads:
@@ -62,7 +59,7 @@ class Publisher:
             for t in threads:
                 t.join()
 
-            # drain: continuar a retransmitir até tudo confirmado, no máximo 'drain' segundos.
+            #continuar a retransmitir até tudo confirmado, no máximo drain segundos.
             deadline = time.monotonic() + self.drain
             with self.cond:
                 while len(self.window) and time.monotonic() < deadline:
@@ -85,15 +82,15 @@ class Publisher:
                 pkt = self.window.add(
                     lambda hop: ec_encode(EC_PUBLISH, qos, hop, self.ident, idx, n, topic, payload),
                     time.monotonic())
-            # A linha de registo é escrita uma vez, na primeira transmissão, antes do envio.
+            #a linha de registo é escrita uma vez, na primeira transmissão, antes do envio
             self.log.write(topic, message_id(self.ident, idx, n))
             self._send(pkt)
-            # Ritmo: um atraso (janela cheia) não é compensado com uma rajada.
+            #Ritmo: um atraso (janela cheia) não é compensado com uma rajada.
             next_at = max(next_at + interval, time.monotonic())
             time.sleep(max(0.0, next_at - time.monotonic()))
 
     def _io_loop(self):
-        """Recebe ACKs e retransmite o que expirou."""
+        #Recebe ACKs e retransmite o que expirou
         self.udp.settimeout(IO_TICK)
         while not self.stop.is_set():
             try:
@@ -106,7 +103,7 @@ class Publisher:
                 try:
                     msg = ec_decode(data)
                 except ProtocolError:
-                    msg = None                      # datagrama inválido: descarta
+                    msg = None #datagrama inválido descarta a mensagem
                 if isinstance(msg, Ack):
                     with self.cond:
                         if self.window.ack(msg.hop_seq):
@@ -120,4 +117,4 @@ class Publisher:
         try:
             self.udp.sendto(pkt, self.data_addr)
         except OSError:
-            pass          # ex.: rede ainda a convergir; o temporizador trata como perda
+            pass
