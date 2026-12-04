@@ -3,15 +3,15 @@ import threading
 import time
 from collections import deque
 
-from config import many, number, one, parse_addr, port
+from config import muitas, number, uma, parse_addr, port
 from protocol import (
     EC_DELIVER, EC_PUBLISH, FILTER_LEN, ID_LEN, ROLE_BROKER, ROLE_PUBLISHER, ROLE_SUBSCRIBER, SC_ACK, SC_HELLO, SC_HELLO_ACK, SC_REPLY_TIMEOUT_S, SC_SUBSCRIBE, SC_UNSUBSCRIBE, Ack, Data, ProtocolError, Reader, decode_filter, decode_fixed, ec_ack, ec_decode, ec_encode, recv_frame, sc_ack, sc_hello, sc_hello_ack, sc_subscribe, sc_unsubscribe, send_frame,
 )
 from reliability import SendWindow
 from topics import covered, matches, valid_filter
 
-TIMER_TICK = 0.02   #retransmissão e expulsão verificadas a cada 20 ms
-PEER_RETRY = 0.5  #espera entre tentativas de ligar a um vizinho
+TIMER_TICK = 0.02
+PEER_RETRY = 0.5
 
 
 class Session:
@@ -21,23 +21,15 @@ class Session:
         self.ident = ident
         self.udp_addr = udp_addr# para onde enviamos datagramas e de onde eles vêm
         self.alive = True
-
-        #num subscritor são os seus filtros; num vizinho sãoos filtros que ele nos anunciou (o que lhe interessa a ele e aos que estão para lá dele). Em ambos os casos filtro -> qos.
-        self.filters = {}
-
-        #Envio fiável(subscritores e vizinhos): janela, fila e estado para a expulsão.
         self.window = SendWindow()
         self.queue = deque()
         self.last_ack = now
         self.pending_since = None
-
-        #Só vizinhos: o que já lhes anunciámos e quadros SubControl por enviar.
         self.advertised = {}
         self.ctrl_out = deque()
         self.ctrl_wake = threading.Event()
 
     def receives_data(self):
-        #Subscritores e vizinhos recebem datagramas publicadores não
         return self.role in (ROLE_SUBSCRIBER, ROLE_BROKER)
 
     def has_pending(self):
@@ -45,7 +37,6 @@ class Session:
 
 
 def ip_key(ip):
-    #Chave para comparar endereços IPv4 numericamente (10.0.3.20 < 10.0.4.20).
     try:
         return socket.inet_aton(ip)
     except OSError:
@@ -55,12 +46,12 @@ def ip_key(ip):
 class Broker:
     def __init__(self, ident, cfg):
         self.ident = ident
-        self.bind = one(cfg, "bind")
-        self.control_port = port(one(cfg, "control_port"), "control_port")
-        self.data_port = port(one(cfg, "data_port"), "data_port")
-        self.duration = number(one(cfg, "duration"), "duration")
-        self.evict_after = number(one(cfg, "evict_after"), "evict_after")
-        self.peers = [parse_addr(p) for p, _ in many(cfg, "peer")]
+        self.bind = uma(cfg, "bind")
+        self.control_port = port(uma(cfg, "control_port"), "control_port")
+        self.data_port = port(uma(cfg, "data_port"), "data_port")
+        self.duration = number(uma(cfg, "duration"), "duration")
+        self.evict_after = number(uma(cfg, "evict_after"), "evict_after")
+        self.peers = [parse_addr(p) for p, _ in muitas(cfg, "peer")]
         self.peer_ips = {ip for ip, _ in self.peers}
         self.lock = threading.Lock()
         self.sessions = {}  # socket TCP ->Session
@@ -86,7 +77,7 @@ class Broker:
         while time.monotonic() < self.deadline:
             try:
                 data, addr = self.udp.recvfrom(65535)
-            except OSError:          # inclui socket.timeout
+            except OSError:
                 continue
             self._on_datagram(data, addr)
 
@@ -99,12 +90,11 @@ class Broker:
             try:
                 conn, _ = self.tcp.accept()
             except OSError:
-                time.sleep(0.05) #não mandar o accept abaixo
+                time.sleep(0.05)
                 continue
             threading.Thread(target=self._serve_client, args=(conn,), daemon=True).start()
 
     def _serve_client(self, conn):
-        #Trata uma ligação aceite. Se o HELLO vier de um broker vizinho, passa a tratá-la como ligação entre brokers
         session = None
         try:
             while True:
@@ -127,7 +117,6 @@ class Broker:
                     with self.lock:
                         self.sessions[conn] = session
                         self.by_addr[session.udp_addr] = session
-                    #Responde antes de qualquer datagrama: só agora o cliente sabe a porta de dados.
                     send_frame(conn, sc_hello_ack(self.data_port))
                     continue
 
@@ -138,7 +127,7 @@ class Broker:
                     qos, filt = self._read_subscribe(r)
                     with self.lock:
                         session.filters[filt] = qos
-                        self._sync_routes()         # fase 4: os vizinhos ficam a saber
+                        self._sync_routes()
                 elif mtype == SC_UNSUBSCRIBE:
                     filt = self._read_unsubscribe(r)
                     with self.lock:
@@ -150,7 +139,7 @@ class Broker:
 
                 send_frame(conn, sc_ack())
         except (OSError, ProtocolError, ValueError):
-            pass   #sessão terminada pelo cliente- expulsa / mensagem inválida - fecha
+            pass
         finally:
             with self.lock:
                 self._forget(conn)
@@ -169,22 +158,20 @@ class Broker:
         return filt
 
     def _forget(self, conn):
-        """Retira a sessão do estado e descarta o que tinha em fila. Idempotente; com lock."""
         session = self.sessions.pop(conn, None)
         if session is None:
             return None
         session.alive = False
-        session.ctrl_wake.set()  #acorda a thread de escrita, para sair
+        session.ctrl_wake.set()
         if self.by_addr.get(session.udp_addr) is session:
             del self.by_addr[session.udp_addr]
         session.queue.clear()
         session.window.clear()
-        if session.filters:  #o interesse dela desaparece com ela
+        if session.filters:
             self._sync_routes()
         return session
 
     def _purge_uncovered(self, session):
-        #Após um cancelamento, nada do que já não corresponde a um filtro volta a sair: nem o que está em fila, nem retransmissões do que estava em trânsito
         keep = lambda topic: covered(session.filters, topic)
         session.queue = deque(item for item in session.queue if keep(item[-2]))
         session.window.discard(lambda topic: not keep(topic))
@@ -196,18 +183,16 @@ class Broker:
     
 
     def _i_start_session_with(self, addr):
-        #Se ambos nos temos como peer, só um liga: o de endereço de controlo menor. O outro espera pela ligação.
         mine = (ip_key(self.bind), self.control_port)
         theirs = (ip_key(addr[0]), addr[1])
         return mine < theirs
 
     def _peer_connector(self, addr):
-        #Liga a um vizinho e mantém a sessão. Se cair ou for expulso volta a ligar  até ao fim da duration
         while time.monotonic() < self.deadline:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             try:
                 sock.settimeout(SC_REPLY_TIMEOUT_S)
-                sock.bind((self.bind, 0))            # o vizinho reconhece-nos pelo IP de origem
+                sock.bind((self.bind, 0))
                 sock.connect(addr)
                 send_frame(sock, sc_hello(ROLE_BROKER, self.data_port, self.ident))
                 r = Reader(recv_frame(sock))
@@ -226,7 +211,6 @@ class Broker:
             time.sleep(PEER_RETRY)
 
     def _accept_peer(self, conn, ident, udp_addr):
-        #Um broker ligou-se a nós. Só aceitamos os que estão nas nossas chaves peer
         if udp_addr[0] not in self.peer_ips:
             raise ProtocolError("broker que não é vizinho")
         session = self._register_peer(conn, ident, udp_addr)
@@ -235,7 +219,6 @@ class Broker:
         self._peer_loop(conn, session)
 
     def _register_peer(self, sock, ident, udp_addr):
-        #Cria a sessão de um vizinho. Se já havia uma com ele (ligação antiga), fecha
         old = None
         with self.lock:
             for conn, s in list(self.sessions.items()):
@@ -289,12 +272,10 @@ class Broker:
             conn.close()
 
     def _send_ctrl(self, session, frame):
-        #Põe um quadro na fila da thread de escrita do vizinho (pode ser chamado com lock)
         session.ctrl_out.append(frame)
         session.ctrl_wake.set()
 
     def _peer_writer(self, session):
-        #Envia os quadros SubControl a um vizinho pela ordem em que foram decididos
         while session.alive:
             session.ctrl_wake.wait(0.5)
             session.ctrl_wake.clear()
@@ -339,11 +320,11 @@ class Broker:
         with self.lock:
             session = self.by_addr.get(addr)
             if session is None:
-                return  #sem sessão SubControl ignora
+                return
             if (isinstance(msg, Data) and msg.kind == EC_PUBLISH
                     and session.role in (ROLE_PUBLISHER, ROLE_BROKER)):
                 #Confirma sempre, mesmo sem interessados: a publicação passa a ser nossa.
-                # Em G1 não se deduplica: uma retransmissão é distribuída outra vez.
+                # Em G1 não se deduplica, uma retransmissão é distribuída outra vez.
                 out.append((ec_ack(msg.hop_seq), addr))
                 self._route(msg, session, now, out)
             elif isinstance(msg, Ack) and session.receives_data():
@@ -353,7 +334,6 @@ class Broker:
             self._send_all(out)
 
     def _route(self, msg, source, now, out):
-        #Decide para onde vai uma publicação entre os subscritores locais interessados e os vizinhos que anunciaram interesse. NUNCA DE VOLTA A QUEM ENVIOU A CENA
         for s in self.sessions.values():
             if s is source:
                 continue
@@ -366,7 +346,6 @@ class Broker:
                 qos = min(msg.qos, max(matching))
                 self._enqueue(s, EC_DELIVER, qos, msg, now, out)
             elif s.role == ROLE_BROKER and covered(s.filters, msg.topic):
-                # Entre brokers segue o qos do fluxo: quem decide o da entrega é o broker do subscritor.
                 self._enqueue(s, EC_PUBLISH, msg.qos, msg, now, out)
 
     def _enqueue(self, s, kind, qos, msg, now, out):
@@ -376,7 +355,6 @@ class Broker:
         self._fill_window(s, now, out)
 
     def _fill_window(self, s, now, out):
-        """Passa da fila para a janela enquanto houver lugar. Com lock."""
         while s.queue and s.window.has_room():
             kind, qos, pub_id, fluxo, seq, topic, payload = s.queue.popleft()
             pkt = s.window.add(
@@ -410,8 +388,6 @@ class Broker:
                     out.extend((pkt, s.udp_addr) for pkt in s.window.expired(now))
                 self._send_all(out)
             for conn in evicted:
-                #Fecha a sessão TCP (FIN). 
-                # A thread dessa ligação acorda do recv e fecha o socket.
                 try:
                     conn.shutdown(socket.SHUT_RDWR)
                 except OSError:

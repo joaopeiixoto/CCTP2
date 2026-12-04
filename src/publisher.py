@@ -1,10 +1,9 @@
-
 import random
 import socket
 import threading
 import time
 
-from config import ConfigError, many, number, one, opt, parse_addr, qos_of
+from config import ConfigError, muitas, number, uma, opt, parse_addr, qos_of
 from protocol import (EC_PUBLISH, ROLE_PUBLISHER, Ack, ProtocolError, SEQ_MOD, ec_decode, ec_encode, message_id, open_session)
 from reliability import SendWindow
 from runlog import RunLog
@@ -16,12 +15,12 @@ IO_TICK = 0.02 #período máximo entre verificações de temporizadores
 class Publisher:
     def __init__(self, ident, cfg):
         self.ident = ident
-        self.host, self.port = parse_addr(one(cfg, "broker_control"))
-        self.start_after = number(one(cfg, "start_after"), "start_after")
-        self.drain = number(one(cfg, "drain"), "drain")
+        self.host, self.port = parse_addr(uma(cfg, "broker_control"))
+        self.start_after = number(uma(cfg, "start_after"), "start_after")
+        self.drain = number(uma(cfg, "drain"), "drain")
 
         self.flows = []   # (tópico, qos, count, rate)
-        for topic, opts in many(cfg, "publish"):
+        for topic, opts in muitas(cfg, "publish"):
             if not valid_topic(topic):
                 raise ConfigError(f"tópico inválido: {topic}")
             try:
@@ -34,14 +33,12 @@ class Publisher:
             self.flows.append((topic, qos_of(opts), count, rate))
         if len(self.flows) > 0x10000:
             raise ConfigError("mais fluxos do que cabem no campo fluxo (uint16)")
-
-        self.log = RunLog(one(cfg, "log"), ident)
-
+        self.log = RunLog(uma(cfg, "log"), ident)
         self.window = SendWindow()
         self.cond = threading.Condition() 
         self.stop = threading.Event()
 
-        #Socket UDP aberto antes do HELLO: a porta vai no HELLO e é para lá que vêm os ACKs.
+        #Socket UDP aberto antes do HELLO: a porta vai no HELLO e é para lá que vêm os ACKs
         self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.udp.bind(("", 0))
         self.udp_port = self.udp.getsockname()[1]
@@ -59,7 +56,7 @@ class Publisher:
             for t in threads:
                 t.join()
 
-            #continuar a retransmitir até tudo confirmado, no máximo drain segundos.
+            #continuar a retransmitir até tudo confirmado, no máximo drain segundos
             deadline = time.monotonic() + self.drain
             with self.cond:
                 while len(self.window) and time.monotonic() < deadline:
@@ -90,7 +87,6 @@ class Publisher:
             time.sleep(max(0.0, next_at - time.monotonic()))
 
     def _io_loop(self):
-        #Recebe ACKs e retransmite o que expirou
         self.udp.settimeout(IO_TICK)
         while not self.stop.is_set():
             try:
@@ -103,7 +99,7 @@ class Publisher:
                 try:
                     msg = ec_decode(data)
                 except ProtocolError:
-                    msg = None #datagrama inválido descarta a mensagem
+                    msg = None
                 if isinstance(msg, Ack):
                     with self.cond:
                         if self.window.ack(msg.hop_seq):

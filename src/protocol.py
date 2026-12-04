@@ -6,11 +6,13 @@ from topics import LEVEL_MAX, valid_filter, valid_topic
 
 
 class ProtocolError(Exception):
-    #"Mensagem mal formada ou cabeçalho truncado
-    SEQ_MOD = 2 ** 32             #hop_seq e seq
+    pass
 
 
-ID_LEN = 16                   #--id / pub_id
+SEQ_MOD = 2 ** 32             #hop_seq e seq
+
+
+ID_LEN = 16
 TOPIC_LEN = 3 * LEVEL_MAX     #48: regiao(16) estacao(16) metrica(16)
 FILTER_LEN = TOPIC_LEN
 
@@ -71,7 +73,6 @@ def encode_filter(filt: str) -> bytes:
 
 
 def decode_filter(raw: bytes) -> str:
-    #Depois de um campo vazio, os seguintes também têm de estar vazios: 'north | 0x00 | temperature' (o '*' no meio) é rejeitado
     if len(raw) != FILTER_LEN:
         raise ProtocolError("filtro com tamanho inválido")
     reg, est, met = _levels(raw)
@@ -89,8 +90,6 @@ def decode_filter(raw: bytes) -> str:
 
 
 class Reader:
-    #Lê campos com verificação de limites: um cabeçalho truncado vira ProtocolError
-
     def __init__(self, data: bytes):
         self.data = data
         self.pos = 0
@@ -99,6 +98,7 @@ class Reader:
             raise ProtocolError("cabeçalho truncado")
         out = self.data[self.pos:self.pos + n]
         self.pos += n
+        return out
     def u8(self) -> int:
         return self.take(1)[0]
     def u16(self) -> int:
@@ -110,14 +110,11 @@ class Reader:
         if self.pos != len(self.data):
             raise ProtocolError("bytes a mais no fim da mensagem")
 
-
-# ---------- SubControl (TCP): enquadramento ----------
-
-SC_HELLO = 1          # tipo(1B) | role(1B) | udp_port(2B) | id(16B)
-SC_HELLO_ACK = 2      # tipo(1B) | data_port(2B)
-SC_SUBSCRIBE = 3      # tipo(1B) | qos(1B) | filtro(48B)
-SC_UNSUBSCRIBE = 4    # tipo(1B) | filtro(48B)
-SC_ACK = 5            # tipo(1B)
+SC_HELLO = 1          
+SC_HELLO_ACK = 2      
+SC_SUBSCRIBE = 3      
+SC_UNSUBSCRIBE = 4   
+SC_ACK = 5
 
 #Cada tipo tem um tamanho fixo: o comprimento do quadro tem de bater certo com o tipo.
 SC_SIZE = {SC_HELLO: 20, SC_HELLO_ACK: 3, SC_SUBSCRIBE: 50, SC_UNSUBSCRIBE: 49, SC_ACK: 1}
@@ -254,13 +251,11 @@ class Ack(NamedTuple):
 
 
 def message_id(pub_id: str, fluxo: int, seq: int) -> str:
-    #Identificador de ponta a ponta, igual no registo do publicador e no do subscritor
     return f"{pub_id}-{fluxo}-{seq}"
 
 
-def ec_encode(kind: int, qos: int, hop_seq: int, pub_id: str, fluxo: int, seq: int,
-              topic: str, payload: bytes) -> bytes:
-    #PUBLISH ou DELIVER: 78 bytes de cabeçalho + payload
+def ec_encode(kind: int, qos: int, hop_seq: int, pub_id: str, fluxo: int, seq: int, topic: str, payload: bytes) -> bytes:
+    
     if len(payload) > MAX_PAYLOAD:
         raise ValueError(f"payload com mais de {MAX_PAYLOAD} bytes")
     return (bytes([kind, qos]) +
@@ -278,12 +273,11 @@ def ec_ack(hop_seq: int) -> bytes:
 
 
 def ec_decode(data: bytes):
-    """Devolve Data ou Ack. Qualquer datagrama mal formado levanta ProtocolError."""
     r = Reader(data)
     kind = r.u8()
     if kind == EC_ACK:
         hop_seq = r.u32()
-        r.end()                       #um ACK tem exatamente 5 bytes
+        r.end()
         return Ack(hop_seq)
     if kind not in (EC_PUBLISH, EC_DELIVER):
         raise ProtocolError("kind desconhecido")
@@ -298,8 +292,8 @@ def ec_decode(data: bytes):
     tam_payload = r.u16()
     if tam_payload > MAX_PAYLOAD:
         raise ProtocolError("payload acima do máximo")
-    payload = r.take(tam_payload)     #menos bytes do que o declarado: truncado
-    r.end()                           #mais bytes do que o declarado: inválido
+    payload = r.take(tam_payload)
+    r.end()
     if not pub_id:
         raise ProtocolError("pub_id vazio")
     return Data(kind, qos, hop_seq, pub_id, fluxo, seq, topic, payload)
