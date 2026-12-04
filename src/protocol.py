@@ -2,7 +2,7 @@ import socket
 import time
 from typing import NamedTuple
 
-from topics import LEVEL_MAX, valid_filter, valid_topic
+from topics import LEVEL_MAX, validarFiltro, valid_topic
 
 
 class ProtocolError(Exception):
@@ -15,9 +15,6 @@ SEQ_MOD = 2 ** 32 #hop_seq e seq
 ID_LEN = 16
 TOPIC_LEN = 3 * LEVEL_MAX #3*16 = 48: regiao(16) estacao(16) metrica(16)
 FILTER_LEN = TOPIC_LEN
-
-
-#texto em campos fixos 
 
 def encode_fixed(text: str, length: int) -> bytes: #preenchido com 0x00 à direita
     raw = text.encode("utf-8")
@@ -82,7 +79,7 @@ def decode_filter(raw: bytes) -> str:
         filt = f"{regiao}/{estacao}/*"
     else:
         filt = f"{regiao}/{estacao}/{metrica}"
-    if not valid_filter(filt):
+    if not validarFiltro(filt):
         raise ProtocolError("filtro inválido")
     return filt
 
@@ -239,7 +236,7 @@ class Data(NamedTuple):
 
     @property
     def msg_id(self) -> str:
-        return message_id(self.pub_id, self.fluxo, self.seq)
+        return message_id(self.idpublicacao, self.fluxo, self.seq)
 
 
 class Ack(NamedTuple):
@@ -285,10 +282,10 @@ def ec_decode(data: bytes):
     fluxo = r.u16()
     seq = r.u32()
     topic = decode_topic(r.take(TOPIC_LEN))
-    tam_payload = r.u16()
-    if tam_payload > MAX_PAYLOAD:
+    tamanho_payload = r.u16()
+    if tamanho_payload > MAX_PAYLOAD:
         raise ProtocolError("payload acima do máximo")
-    payload = r.take(tam_payload)
+    payload = r.take(tamanho_payload)
     r.end()
     if not idpublicacao:
         raise ProtocolError("pub_id vazio")

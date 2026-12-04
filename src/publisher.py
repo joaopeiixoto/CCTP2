@@ -3,7 +3,7 @@ import socket
 import threading
 import time
 
-from config import ConfigError, muitas, number, uma, opt, parse_addr, qos_of
+from config import ConfigError, muitas, numero, uma, opt, parse_addr, tipo_qos
 from protocol import (EC_PUBLISH, ROLE_PUBLISHER, Ack, ProtocolError, SEQ_MOD, ec_decode, ec_encode, message_id, open_session)
 from reliability import SendWindow
 from runlog import RunLog
@@ -16,8 +16,8 @@ class Publisher:
     def __init__(self, identidade, cfg):
         self.ident = identidade
         self.host, self.port = parse_addr(uma(cfg, "broker_control"))
-        self.start_after = number(uma(cfg, "start_after"), "start_after")
-        self.drain = number(uma(cfg, "drain"), "drain")
+        self.start_after = numero(uma(cfg, "start_after"), "start_after")
+        self.drain = numero(uma(cfg, "drain"), "drain")
 
         self.flows = [] #(tópico, qos, count, rate)
         for topic, opts in muitas(cfg, "publish"):
@@ -27,10 +27,10 @@ class Publisher:
                 count = int(opt(opts, "count"))
             except ValueError:
                 raise ConfigError(f"count inválido: {topic}")
-            rate = number(opt(opts, "rate"), "rate")
+            rate = numero(opt(opts, "rate"), "rate")
             if not 0 <= count <= SEQ_MOD or rate <= 0:
                 raise ConfigError(f"count/rate inválidos: {topic}")
-            self.flows.append((topic, qos_of(opts), count, rate))
+            self.flows.append((topic, tipo_qos(opts), count, rate))
         if len(self.flows) > 0x10000:
             raise ConfigError("mais fluxos do que cabem no campo fluxo (uint16)")
         self.log = RunLog(uma(cfg, "log"), identidade)
@@ -45,17 +45,17 @@ class Publisher:
 
     def run(self):
         self.tcp, self.data_addr = open_session(self.host, self.port, ROLE_PUBLISHER, self.ident, self.udp_port)
-        io = threading.Thread(target=self._io_loop, daemon=True)
+        io = threading.Thread(target=self.loopIO, daemon=True)
         try:
             io.start()
             time.sleep(self.start_after)
-            threads = [threading.Thread(target=self._flow, args=(i, *f), daemon=True) for i, f in enumerate(self.flows)]
+            threads = [threading.Thread(target=self.flow, args=(i, *f), daemon=True) for i, f in enumerate(self.flows)]
             for t in threads:
                 t.start()
             for t in threads:
                 t.join()
 
-            #continuar a retransmitir até tudo confirmado, no máximo drain segundos
+            
             deadline = time.monotonic() + self.drain
             with self.cond:
                 while len(self.window) and time.monotonic() < deadline:
@@ -75,13 +75,11 @@ class Publisher:
             with self.cond:
                 while not self.window.has_room():
                     self.cond.wait(IO_TICK)
-                pkt = self.window.add(
+                package = self.window.add(
                     lambda hop: ec_encode(EC_PUBLISH, qos, hop, self.ident, idx, n, topic, payload),
                     time.monotonic())
-            #a linha de registo é escrita uma vez, na primeira transmissão, antes do envio
             self.log.write(topic, message_id(self.ident, idx, n))
-            self._send(pkt)
-            #Ritmo: um atraso (janela cheia) não é compensado com uma rajada.
+            self._send(package)
             proximo = max(proximo + intervalo, time.monotonic())
             time.sleep(max(0.0, proximo - time.monotonic()))
 
@@ -104,12 +102,12 @@ class Publisher:
                         if self.window.ack(msg.hop_seq):
                             self.cond.notify_all()
             with self.cond:
-                falta = self.window.expired(time.monotonic())
+                falta = self.window.expirou(time.monotonic())
             for pkt in falta:
                 self._send(pkt)
 
-    def _send(self, pkt):
+    def _send(self, pacote):
         try:
-            self.udp.sendto(pkt, self.data_addr)
+            self.udp.sendto(pacote, self.data_addr)
         except OSError:
             pass

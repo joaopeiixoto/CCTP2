@@ -1,4 +1,3 @@
-
 SEQ_MOD = 2 ** 32
 
 RTO_INIT = 0.2      
@@ -7,10 +6,10 @@ WINDOW = 4096
 
 
 class _Pending:
-    __slots__ = ("pkt", "rto", "deadline", "tag")
+    __slots__ = ("packet", "rto", "deadline", "tag")
 
     def __init__(self, pacote, now, tag):
-        self.pkt = pacote
+        self.packet = pacote
         self.rto = RTO_INIT
         self.deadline = now + RTO_INIT
         self.tag = tag
@@ -33,6 +32,7 @@ class SendWindow:
         return (self.next_seq - self.base) % SEQ_MOD < self.size
 
     def add(self, build, now, tag=None):
+        hop = self.next_seq
         self.next_seq = (hop + 1) % SEQ_MOD
         paco = build(hop)
         self.pending[hop] = _Pending(paco, now, tag)

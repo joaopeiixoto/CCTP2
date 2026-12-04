@@ -2,10 +2,10 @@ import select
 import socket
 import time
 
-from config import ConfigError, muitas, numero, uma, parse_addr, qos_of
-from protocol import (EC_DELIVER, ROLE_SUBSCRIBER, Data, ProtocolError, ec_ack, ec_decode, open_session, request, sc_subscribe, sc_unsubscribe)
+from config import ConfigError, muitas, numero, uma, parse_addr, tipo_qos
+from protocol import (EC_DELIVER, ROLE_SUBSCRIBER, Data, ProtocolError, ec_ack, ec_decode, open_session, request, subc_subscribe, subc_unsubscribe)
 from runlog import RunLog
-from topics import covered, valid_filter
+from topics import covered, validarFiltro
 
 LOOP_TICK = 0.05 
 RCVBUF = 4 * 1024 * 1024
@@ -21,17 +21,17 @@ class Subscriber:
         #(segundos, "subscribe"|"unsubscribe", filtro, qos)
         self.actions = []
         for filt, opcoes in muitas(config, "subscribe"):
-            self.actions.append((0.0, "sub", filt, qos_of(opts)))
-        for t, opts in muitas(config, "at"):
+            self.actions.append((0.0, "sub", filt, tipo_qos(opcoes)))
+        for t, opcoes in muitas(config, "at"):
             when = numero(t, "at")
-            if "subscribe" in opts:
-                self.actions.append((when, "sub", opcoes["subscribe"], qos_of(opts)))
-            elif "unsubscribe" in opts:
+            if "subscribe" in opcoes:
+                self.actions.append((when, "sub", opcoes["subscribe"], tipo_qos(opcoes)))
+            elif "unsubscribe" in opcoes:
                 self.actions.append((when, "unsub", opcoes["unsubscribe"], None))
             else:
                 raise ConfigError("ação 'at' sem subscribe= nem unsubscribe=")
         for _, _, filt, _ in self.actions:
-            if not valid_filter(filt):
+            if not validarFiltro(filt):
                 raise ConfigError(f"filtro inválido: {filt}")
         self.actions.sort(key=lambda a: a[0])
         self.log = RunLog(uma(config, "log"), identidade)
@@ -68,7 +68,7 @@ class Subscriber:
                 if self.tcp in readable:
                     self._on_control_readable()
                 if self.udp in readable:
-                    self._drain_udp()
+                    self.drain_udp()
         finally:
             self.tcp.close()
             self.log.close()
@@ -79,10 +79,10 @@ class Subscriber:
         _, kind, filt, qos = action
         try:
             if kind == "sub":
-                request(self.tcp, sc_subscribe(filt, qos))
+                request(self.tcp, subc_subscribe(filt, qos))
                 self.active[filt] = qos
             else:
-                request(self.tcp, sc_unsubscribe(filt))
+                request(self.tcp, subc_unsubscribe(filt))
                 self.active.pop(filt, None)
         except (OSError, ProtocolError):
             self._session_closed()
@@ -105,7 +105,7 @@ class Subscriber:
             except OSError:
                 return
             if self.session_open and addr == self.data_addr:
-                self._on_deliver(data)
+                self.on_deliver(data)
 
     def on_deliver(self, data):
         try:
