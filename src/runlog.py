@@ -1,4 +1,3 @@
-#Registo: timestamp id topico message_id, com flush em cada linha
 import threading
 import time
 
@@ -8,11 +7,11 @@ class RunLog:
         self.ident = identidade
         self.lock = threading.Lock()
 
-    def write(self, topic, msgid):
-        ts = time.time_ns() // 1_000_000 #relógio do sistema, em ms
-        line = f"{ts} {self.ident} {topic} {msgid}\n"
+    def write(self, topico, idmsg):
+        tempo = time.time_ns() // 1000000
+        linha = f"{tempo} {self.ident} {topico} {idmsg}\n"
         with self.lock:
-            self.f.write(line)
+            self.f.write(linha)
             self.f.flush()
     def close(self):
         with self.lock:

@@ -1,34 +1,33 @@
 
+
 class ConfigError(ValueError):
     pass
 
 
-def parse_config(path):
-    #Devolve {chave: [(termo, {opções}), ...]} pela ordem do ficheiro.
+def parse_config(path): #[(termo, {opções}),.....]}
     entries = {}
     with open(path, encoding="utf-8") as f:
-        for lineno, raw in enumerate(f, 1):
+        for linha, raw in enumerate(f, 1):
             line = raw.split("#", 1)[0].strip()
             if not line:
                 continue
             if "=" not in line:
-                raise ConfigError(f"{path}:{lineno}: falta '='")
+                raise ConfigError(f"{path}:{linha}: falta '='")
             key, value = (part.strip() for part in line.split("=", 1))
             tokens = value.split()
             if not key or not tokens:
-                raise ConfigError(f"{path}:{lineno}: valor vazio")
-            term, opts = tokens[0], {}
+                raise ConfigError(f"{path}:{linha}: valor vazio")
+            term, options = tokens[0], {}
             for tok in tokens[1:]:
                 if "=" not in tok:
-                    raise ConfigError(f"{path}:{lineno}: opção sem '=': {tok}")
-                name, val = tok.split("=", 1)
-                opts[name] = val
-            entries.setdefault(key, []).append((term, opts))
+                    raise ConfigError(f"{path}:{linha}: opção sem '=': {tok}")
+                nome, val = tok.split("=", 1)
+                options[nome] = val
+            entries.setdefault(key,[]).append((term,options))
     return entries
 
 
 def uma(cfg, key):
-    #Chave que aparece exatamente uma vez. Devolve o termo
     vals = cfg.get(key, [])
     if len(vals) != 1:
         raise ConfigError(f"a chave '{key}' tem de aparecer exatamente uma vez")
@@ -36,46 +35,43 @@ def uma(cfg, key):
 
 
 def muitas(cfg, key):
-    #Chave que pode aparecer zero ou mais vezes. Devolve [(termo, opções)]
     return cfg.get(key, [])
 
 
-def opt(opts, name):
-    if name not in opts:
+def opt(opcoes, name):
+    if name not in opcoes:
         raise ConfigError(f"falta a opção '{name}='")
-    return opts[name]
+    return opcoes[name]
 
 
-def number(text, what, minimum=0.0):
-    #Número de segundosnão negativo
+def numero(text, n, minimo=0.0):
     try:
         v = float(text)
     except ValueError:
-        raise ConfigError(f"{what}: não é um número: {text}")
-    if v < minimum:
-        raise ConfigError(f"{what}: tem de ser >= {minimum}")
+        raise ConfigError(f"{n}: não é um número: {text}")
+    if v < minimo:
+        raise ConfigError(f"{n}: tem de ser >= {minimo}")
     return v
 
 
-def qos_of(opts):
+def tipo_qos(opts):
     q = opt(opts, "qos")
     if q not in ("1", "2"):
         raise ConfigError("qos tem de ser 1 ou 2")
     return int(q)
 
 
-def port(text, what):
+def port(text, n):
     try:
         p = int(text)
     except ValueError:
-        raise ConfigError(f"{what}: porta inválida: {text}")
+        raise ConfigError(f"{n}: porta inválida: {text}")
     if not 1 <= p <= 65535:
-        raise ConfigError(f"{what}: porta fora de 1..65535")
+        raise ConfigError(f"{n}: porta fora de 1..65535")
     return p
 
 
 def parse_addr(s):
-    #a.b.c.d:porta' -> (host, porta). Endereços IPv4, sem resolução de nomes
     if ":" not in s:
         raise ConfigError(f"endereço sem porta: {s}")
     host, p = s.rsplit(":", 1)

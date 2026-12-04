@@ -22,15 +22,17 @@ def main(argv=None):
         print("erro: --id tem de ter 1 a 16 bytes e não ter espaços", file=sys.stderr)
         return 2
 
+
+
     try:
         confg = parse_config(args.config)
-        node = ROLES[args.role](args.id, confg)
+        caracteristica = ROLES[args.role](args.id, confg) #se é subscriber, publisher ou broker
     except (OSError, ValueError) as e:
         print(f"erro: {e}", file=sys.stderr)
         return 2
 
     try:
-        node.run()
+        caracteristica.run()
     except (OSError, ProtocolError) as e:
         print(f"erro: {e}", file=sys.stderr)
         return 1

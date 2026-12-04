@@ -2,7 +2,7 @@ import select
 import socket
 import time
 
-from config import ConfigError, many, number, one, parse_addr, qos_of
+from config import ConfigError, muitas, numero, uma, parse_addr, qos_of
 from protocol import (EC_DELIVER, ROLE_SUBSCRIBER, Data, ProtocolError, ec_ack, ec_decode, open_session, request, sc_subscribe, sc_unsubscribe)
 from runlog import RunLog
 from topics import covered, valid_filter
@@ -12,29 +12,29 @@ RCVBUF = 4 * 1024 * 1024
 
 
 class Subscriber:
-    def __init__(self, ident, cfg):
+    def __init__(self, identidade, config):
         self.started = time.monotonic()
-        self.ident = ident
-        self.host, self.port = parse_addr(one(cfg, "broker_control"))
-        self.duration = number(one(cfg, "duration"), "duration")
+        self.ident = identidade
+        self.host, self.port = parse_addr(uma(config, "broker_control"))
+        self.duration = numero(uma(config, "duration"), "duration")
 
         #(segundos, "subscribe"|"unsubscribe", filtro, qos)
         self.actions = []
-        for filt, opts in many(cfg, "subscribe"):
+        for filt, opcoes in muitas(config, "subscribe"):
             self.actions.append((0.0, "sub", filt, qos_of(opts)))
-        for t, opts in many(cfg, "at"):
-            when = number(t, "at")
+        for t, opts in muitas(config, "at"):
+            when = numero(t, "at")
             if "subscribe" in opts:
-                self.actions.append((when, "sub", opts["subscribe"], qos_of(opts)))
+                self.actions.append((when, "sub", opcoes["subscribe"], qos_of(opts)))
             elif "unsubscribe" in opts:
-                self.actions.append((when, "unsub", opts["unsubscribe"], None))
+                self.actions.append((when, "unsub", opcoes["unsubscribe"], None))
             else:
                 raise ConfigError("ação 'at' sem subscribe= nem unsubscribe=")
         for _, _, filt, _ in self.actions:
             if not valid_filter(filt):
                 raise ConfigError(f"filtro inválido: {filt}")
         self.actions.sort(key=lambda a: a[0])
-        self.log = RunLog(one(cfg, "log"), ident)
+        self.log = RunLog(uma(config, "log"), identidade)
 
         self.active = {}
         self.seen = set()
@@ -96,7 +96,7 @@ class Subscriber:
 
     #plano de dados
 
-    def _drain_udp(self):
+    def drain_udp(self):
         while True:
             try:
                 data, addr = self.udp.recvfrom(65535)
@@ -107,7 +107,7 @@ class Subscriber:
             if self.session_open and addr == self.data_addr:
                 self._on_deliver(data)
 
-    def _on_deliver(self, data):
+    def on_deliver(self, data):
         try:
             msg = ec_decode(data)
         except ProtocolError:

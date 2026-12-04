@@ -13,13 +13,13 @@ IO_TICK = 0.02 #período máximo entre verificações de temporizadores
 
 
 class Publisher:
-    def __init__(self, ident, cfg):
-        self.ident = ident
+    def __init__(self, identidade, cfg):
+        self.ident = identidade
         self.host, self.port = parse_addr(uma(cfg, "broker_control"))
         self.start_after = number(uma(cfg, "start_after"), "start_after")
         self.drain = number(uma(cfg, "drain"), "drain")
 
-        self.flows = []   # (tópico, qos, count, rate)
+        self.flows = [] #(tópico, qos, count, rate)
         for topic, opts in muitas(cfg, "publish"):
             if not valid_topic(topic):
                 raise ConfigError(f"tópico inválido: {topic}")
@@ -33,7 +33,7 @@ class Publisher:
             self.flows.append((topic, qos_of(opts), count, rate))
         if len(self.flows) > 0x10000:
             raise ConfigError("mais fluxos do que cabem no campo fluxo (uint16)")
-        self.log = RunLog(uma(cfg, "log"), ident)
+        self.log = RunLog(uma(cfg, "log"), identidade)
         self.window = SendWindow()
         self.cond = threading.Condition() 
         self.stop = threading.Event()
@@ -49,8 +49,7 @@ class Publisher:
         try:
             io.start()
             time.sleep(self.start_after)
-            threads = [threading.Thread(target=self._flow, args=(i, *f), daemon=True)
-                       for i, f in enumerate(self.flows)]
+            threads = [threading.Thread(target=self._flow, args=(i, *f), daemon=True) for i, f in enumerate(self.flows)]
             for t in threads:
                 t.start()
             for t in threads:
@@ -68,13 +67,13 @@ class Publisher:
             self.tcp.close()
             self.log.close()
 
-    def _flow(self, idx, topic, qos, count, rate):
-        interval = 1.0 / rate
-        next_at = time.monotonic()
+    def flow(self, idx, topic, qos, count, rate):
+        intervalo = 1.0 / rate
+        proximo = time.monotonic()
         for n in range(count):
             payload = f"{random.uniform(0, 100):.2f}".encode()
             with self.cond:
-                while not self.window.has_room():          # janela cheia: espera por ACKs
+                while not self.window.has_room():
                     self.cond.wait(IO_TICK)
                 pkt = self.window.add(
                     lambda hop: ec_encode(EC_PUBLISH, qos, hop, self.ident, idx, n, topic, payload),
@@ -83,10 +82,10 @@ class Publisher:
             self.log.write(topic, message_id(self.ident, idx, n))
             self._send(pkt)
             #Ritmo: um atraso (janela cheia) não é compensado com uma rajada.
-            next_at = max(next_at + interval, time.monotonic())
-            time.sleep(max(0.0, next_at - time.monotonic()))
+            proximo = max(proximo + intervalo, time.monotonic())
+            time.sleep(max(0.0, proximo - time.monotonic()))
 
-    def _io_loop(self):
+    def loopIO(self):
         self.udp.settimeout(IO_TICK)
         while not self.stop.is_set():
             try:
@@ -105,8 +104,8 @@ class Publisher:
                         if self.window.ack(msg.hop_seq):
                             self.cond.notify_all()
             with self.cond:
-                due = self.window.expired(time.monotonic())
-            for pkt in due:
+                falta = self.window.expired(time.monotonic())
+            for pkt in falta:
                 self._send(pkt)
 
     def _send(self, pkt):

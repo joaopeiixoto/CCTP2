@@ -3,7 +3,7 @@ import threading
 import time
 from collections import deque
 
-from config import muitas, number, uma, parse_addr, port
+from config import muitas, numero, uma, parse_addr, port
 from protocol import (
     EC_DELIVER, EC_PUBLISH, FILTER_LEN, ID_LEN, ROLE_BROKER, ROLE_PUBLISHER, ROLE_SUBSCRIBER, SC_ACK, SC_HELLO, SC_HELLO_ACK, SC_REPLY_TIMEOUT_S, SC_SUBSCRIBE, SC_UNSUBSCRIBE, Ack, Data, ProtocolError, Reader, decode_filter, decode_fixed, ec_ack, ec_decode, ec_encode, recv_frame, sc_ack, sc_hello, sc_hello_ack, sc_subscribe, sc_unsubscribe, send_frame,
 )
@@ -19,7 +19,7 @@ class Session:
         self.sock = sock
         self.role = role
         self.ident = ident
-        self.udp_addr = udp_addr# para onde enviamos datagramas e de onde eles vêm
+        self.udp_addr = udp_addr
         self.alive = True
         self.window = SendWindow()
         self.queue = deque()
@@ -44,18 +44,18 @@ def ip_key(ip):
 
 
 class Broker:
-    def __init__(self, ident, cfg):
-        self.ident = ident
-        self.bind = uma(cfg, "bind")
-        self.control_port = port(uma(cfg, "control_port"), "control_port")
-        self.data_port = port(uma(cfg, "data_port"), "data_port")
-        self.duration = number(uma(cfg, "duration"), "duration")
-        self.evict_after = number(uma(cfg, "evict_after"), "evict_after")
-        self.peers = [parse_addr(p) for p, _ in muitas(cfg, "peer")]
-        self.peer_ips = {ip for ip, _ in self.peers}
+    def __init__(self, identificacao, configuracao):
+        self.ident = identificacao
+        self.bind = uma(configuracao, "bind")
+        self.control_port = port(uma(configuracao, "control_port"), "control_port")
+        self.data_port = port(uma(configuracao, "data_port"), "data_port")
+        self.duration = numero(uma(configuracao, "duration"), "duration")
+        self.evict_after = numero(uma(configuracao, "evict_after"), "evict_after")
+        self.vizinhos = [parse_addr(p) for p, _ in muitas(configuracao, "peer")]
+        self.ips_vizinhos = {ip for ip, _ in self.vizinhos}
         self.lock = threading.Lock()
-        self.sessions = {}  # socket TCP ->Session
-        self.by_addr = {} # endereço UDP -> Session
+        self.sessions = {}  
+        self.by_addr = {} 
 
         self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.udp.bind((self.bind, self.data_port))
@@ -66,7 +66,7 @@ class Broker:
         self.tcp.listen(64)
 
     def run(self):
-        self.deadline = time.monotonic() + self.duration
+        self.deadline = time.monotonic() + self.duracao
         threading.Thread(target=self._accept_loop, daemon=True).start()
         threading.Thread(target=self._timer_loop, daemon=True).start()
         for addr in self.peers:
@@ -88,62 +88,62 @@ class Broker:
     def _accept_loop(self):
         while True:
             try:
-                conn, _ = self.tcp.accept()
+                conexao, _ = self.tcp.accept()
             except OSError:
                 time.sleep(0.05)
                 continue
-            threading.Thread(target=self._serve_client, args=(conn,), daemon=True).start()
+            threading.Thread(target=self._serve_client, args=(conexao,), daemon=True).start()
 
-    def _serve_client(self, conn):
-        session = None
+    def _serve_client(self, conex):
+        sess = None
         try:
             while True:
-                r = Reader(recv_frame(conn))
+                r = Reader(recv_frame(conex))
                 mtype = r.u8()
                 if mtype == SC_HELLO:
-                    if session is not None:
+                    if sess is not None:
                         raise ProtocolError("HELLO repetido")
                     role, udp_port, ident = r.u8(), r.u16(), decode_fixed(r.take(ID_LEN))
                     r.end()
                     if udp_port == 0 or not ident:
                         raise ProtocolError("HELLO inválido")
-                    ip = conn.getpeername()[0]
+                    ip = conex.getpeername()[0]
                     if role == ROLE_BROKER:
-                        self._accept_peer(conn, ident, (ip, udp_port))
+                        self._accept_peer(conex, ident, (ip, udp_port))
                         return                      # o _peer_loop já fechou a ligação
                     if role not in (ROLE_PUBLISHER, ROLE_SUBSCRIBER):
                         raise ProtocolError("role desconhecido")
-                    session = Session(conn, role, ident, (ip, udp_port), time.monotonic())
+                    sessao = Session(conex, role, ident, (ip, udp_port), time.monotonic())
                     with self.lock:
-                        self.sessions[conn] = session
-                        self.by_addr[session.udp_addr] = session
-                    send_frame(conn, sc_hello_ack(self.data_port))
+                        self.sessions[conex] = sessao
+                        self.by_addr[sessao.udp_addr] = sessao
+                    send_frame(conex, sc_hello_ack(self.data_port))
                     continue
 
-                if session is None or session.role != ROLE_SUBSCRIBER:
+                if sessao is None or sessao.role != ROLE_SUBSCRIBER:
                     raise ProtocolError("pedido fora de sessão ou de papel errado")
 
                 if mtype == SC_SUBSCRIBE:
                     qos, filt = self._read_subscribe(r)
                     with self.lock:
-                        session.filters[filt] = qos
-                        self._sync_routes()
+                        sessao.filters[filt] = qos
+                        self._sync_rotas()
                 elif mtype == SC_UNSUBSCRIBE:
                     filt = self._read_unsubscribe(r)
                     with self.lock:
-                        session.filters.pop(filt, None)
-                        self._purge_uncovered(session)
-                        self._sync_routes()
+                        sessao.filters.pop(filt, None)
+                        self._purge_uncovered(sessao)
+                        self._sync_rotas()
                 else:
                     raise ProtocolError("tipo inesperado vindo de um cliente")
 
-                send_frame(conn, sc_ack())
+                send_frame(conex, sc_ack())
         except (OSError, ProtocolError, ValueError):
             pass
         finally:
             with self.lock:
-                self._forget(conn)
-            conn.close()
+                self._forget(conex)
+            conex.close()
 
     def _read_subscribe(self, r):
         qos, filt = r.u8(), decode_filter(r.take(FILTER_LEN))
@@ -168,7 +168,7 @@ class Broker:
         session.queue.clear()
         session.window.clear()
         if session.filters:
-            self._sync_routes()
+            self._sync_rotas()
         return session
 
     def _purge_uncovered(self, session):
@@ -187,7 +187,7 @@ class Broker:
         theirs = (ip_key(addr[0]), addr[1])
         return mine < theirs
 
-    def _peer_connector(self, addr):
+    def conectorAosVizinhos(self, addr):
         while time.monotonic() < self.deadline:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             try:
@@ -210,7 +210,7 @@ class Broker:
             self._peer_loop(sock, session) #só volta quando a sessão acabar
             time.sleep(PEER_RETRY)
 
-    def _accept_peer(self, conn, ident, udp_addr):
+    def aceitaVizinho(self, conn, ident, udp_addr):
         if udp_addr[0] not in self.peer_ips:
             raise ProtocolError("broker que não é vizinho")
         session = self._register_peer(conn, ident, udp_addr)
@@ -218,7 +218,7 @@ class Broker:
         self._start_peer(session)
         self._peer_loop(conn, session)
 
-    def _register_peer(self, sock, ident, udp_addr):
+    def registaVizinho(self, sock, ident, udp_addr):
         old = None
         with self.lock:
             for conn, s in list(self.sessions.items()):
@@ -235,10 +235,10 @@ class Broker:
                 pass
         return session
 
-    def _start_peer(self, session):
+    def startVizinho(self, session):
         threading.Thread(target=self._peer_writer, args=(session,), daemon=True).start()
         with self.lock:
-            self._sync_routes()
+            self._sync_rotas()
 
     def _peer_loop(self, conn, session):
         #Lê o que o vizinho nos diz: anúncios de filtros (SUBSCRIBE/UNSUBSCRIBE) e ACKS aos nossos anúncios. 
@@ -254,13 +254,13 @@ class Broker:
                     qos, filt = self._read_subscribe(r)
                     with self.lock:
                         session.filters[filt] = qos
-                        self._sync_routes()
+                        self._sync_rotas()
                 elif mtype == SC_UNSUBSCRIBE:
                     filt = self._read_unsubscribe(r)
                     with self.lock:
                         session.filters.pop(filt, None)
                         self._purge_uncovered(session)
-                        self._sync_routes()
+                        self._sync_rotas()
                 else:
                     raise ProtocolError("mensagem inesperada de um vizinho")
                 self._send_ctrl(session, sc_ack())
@@ -286,7 +286,7 @@ class Broker:
                 except OSError:
                     return #a ligação caiu
 
-    def _sync_routes(self):
+    def sync_rotas(self):
         for p in self.sessions.values():
             if p.role != ROLE_BROKER or not p.alive:
                 continue
@@ -348,13 +348,13 @@ class Broker:
             elif s.role == ROLE_BROKER and covered(s.filters, msg.topic):
                 self._enqueue(s, EC_PUBLISH, msg.qos, msg, now, out)
 
-    def _enqueue(self, s, kind, qos, msg, now, out):
+    def enqueue(self, s, kind, qos, msg, now, out):
         if not s.has_pending():
             s.pending_since = now
         s.queue.append((kind, qos, msg.pub_id, msg.fluxo, msg.seq, msg.topic, msg.payload))
         self._fill_window(s, now, out)
 
-    def _fill_window(self, s, now, out):
+    def preencherJanela(self, s, now, out):
         while s.queue and s.window.has_room():
             kind, qos, pub_id, fluxo, seq, topic, payload = s.queue.popleft()
             pkt = s.window.add(
@@ -370,7 +370,7 @@ class Broker:
 
 
 
-    def _timer_loop(self):
+    def timer_loop(self):
         while True:
             time.sleep(TIMER_TICK)
             out, evicted = [], []
@@ -393,7 +393,7 @@ class Broker:
                 except OSError:
                     pass
 
-    def _send_all(self, out):
+    def send_all(self, out):
         for pkt, addr in out:
             try:
                 self.udp.sendto(pkt, addr)
